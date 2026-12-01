@@ -1,6 +1,8 @@
 node_modules
-.dockerignore
-.env.example
-.gitignore
-README.md
+dist
 .env
+.git
+.github
+README.md
+Dockerfile
+.dockerignore

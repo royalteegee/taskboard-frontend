@@ -1,110 +1,79 @@
-# DevOps Taskboard — Frontend 🖥️
+# DevOps Taskboard: Frontend 🖥️
 
-A React frontend for the DevOps Taskboard app, built with **Vite**.
-This is the frontend service only. The backend lives in a separate repository and must be running before you start this.
+A multi-page **React + Vite** site for the DevOps Taskboard, served by Vite's preview server (`npm run preview`) in production.
+It's deployed to AWS EC2 by GitHub Actions. The server itself is built by Terraform in the **taskboard-infra** repo.
 
----
+## Pages
 
-## Project Structure
+| Route | What it shows |
+|---|---|
+| `/` | Landing page |
+| `/dashboard` | Stats, completion ring, breakdowns, recent activity, "up next" |
+| `/board` | Kanban board (drag & drop), search and filters |
+| `/tasks/:id` | Task detail: edit, change status, delete |
+| `/pipeline` | The running backend container (its ID changes on every deploy), plus the CI/CD + Terraform overview |
+| `/status` | Live endpoint checks with response times |
+
+## Project structure
 
 ```
-frontend/
-├── package.json
-├── vite.config.js
-├── index.html
-├── .env.example
-└── src/
-    ├── main.jsx
-    ├── index.css
-    └── App.jsx
+taskboard-frontend/
+├── src/
+│   ├── pages/          # one file per route
+│   ├── components/     # Layout, TaskCard, TaskForm, ui.jsx
+│   ├── context/        # shared tasks state + toasts
+│   └── lib/            # api client, constants, helpers (+ tests)
+├── Dockerfile          # one stage: npm install -> npm run build -> npm run preview
+└── .github/workflows/deploy.yml
 ```
 
----
+## Run locally
 
-## Prerequisites
-
-- [Node.js](https://nodejs.org/) v18 or higher → check with `node -v`
-- [npm](https://npmjs.com/) v9 or higher → check with `npm -v`
-- ⚠️ The **backend must be running first** before starting the frontend
-
----
-
-## Setup & Running
-
-### Step 1 — Clone the repository
-
-```bash
-git clone https://github.com/<your-username>/taskboard-frontend.git
-cd taskboard-frontend
-```
-
-### Step 2 — Install dependencies
+Start the backend first (see the taskboard-backend repo), then:
 
 ```bash
 npm install
-```
-
-### Step 3 — Set up environment variables
-
-```bash
 cp .env.example .env
+npm run dev      # http://localhost:5173
+npm test         # Vitest
+npm run build    # production build into dist/
 ```
 
-Open `.env` and confirm the value:
+The app always calls **relative** `/api/...` URLs:
+- **Locally**, Vite's dev server forwards `/api` to `BACKEND_URL` from this repo's `.env`.
+- **On EC2**, `vite preview` does the same, using `BACKEND_URL` from the server's `.env`.
 
-```env
-VITE_API_URL=http://localhost:5000
-```
+So there's no CORS to configure and no API URL baked into the build.
 
-> ⚠️ `VITE_API_URL` must match exactly where your backend is running. If the backend is on a different port, update this value accordingly.
+## Where settings come from
 
-### Step 4 — Start the dev server
+| Setting | When it's read | Where it's set |
+|---|---|---|
+| `BACKEND_URL`, `PORT` | When the server starts (runtime) | `.env` file. On EC2: `/home/ubuntu/taskboard-frontend/.env`, passed with `docker run --env-file` |
+
+### One-time: create the .env file on the EC2 server
 
 ```bash
-npm run dev
+ssh -i ~/.ssh/taskboard-deployer ubuntu@<instance-ip>
+mkdir -p ~/taskboard-frontend
+cat > ~/taskboard-frontend/.env <<'EOF'
+BACKEND_URL=http://backend:5000
+PORT=4173
+EOF
 ```
 
-You should see:
+The deploy maps port 80 to `PORT`, so the site is `http://<instance-ip>`. If Terraform replaces the server, create this file again.
 
-```
-  VITE ready in ...ms
+## CI/CD (`.github/workflows/deploy.yml`)
 
-  ➜  Local:   http://localhost:5173/
-```
-
-Open [http://localhost:5173](http://localhost:5173) in your browser. 🎉
-
-> If you see a **"Cannot reach backend"** error in the app, it means the backend is not running. Start it first — see the backend repository.
-
----
-
-## Scripts
-
-| Command | Description |
+| Trigger | What runs |
 |---|---|
-| `npm run dev` | Start the dev server with hot reload |
-| `npm run build` | Build for production (outputs to `/dist`) |
-| `npm run preview` | Preview the production build locally |
+| Pull request | `npm ci` + tests + `npm run build` |
+| Push to `main` | test → build image tagged with the commit SHA → push to **ECR** → SSH deploy on port 80 → smoke test |
+| Run workflow + `image_tag` | **Rollback** to an existing image |
 
----
+Required GitHub settings are listed in the taskboard-infra README (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `EC2_SSH_KEY`).
 
-## Common Errors & Fixes
-
-| Error | Cause | Fix |
-|---|---|---|
-| `Cannot reach backend` banner | Backend not running | Start the backend first |
-| `VITE_API_URL is undefined` | Missing `.env` file | Run `cp .env.example .env` |
-| Blank page in browser | Build/import error | Check browser console for details |
-| `Cannot find module` | Dependencies not installed | Run `npm install` |
-
----
-
-## Related Repository
-
-- 🛠️ Backend → [taskboard-backend](https://github.com/<your-username>/taskboard-backend)
-
----
-
-## Next Step — Dockerize It
-
-Once both services are running locally, the next challenge is to write a `Dockerfile` for this service and connect it with the backend using `docker-compose.yml`.
+## Related repositories
+- 🛠️ Backend: taskboard-backend
+- 🌍 Infrastructure: taskboard-infra (Terraform)
