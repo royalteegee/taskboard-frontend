@@ -66,10 +66,9 @@ jobs:
             docker rm taskboard-frontend || true
             docker run -d \
               --name taskboard-frontend \
-              --network taskboard \
               --restart unless-stopped \
               --env-file /home/ubuntu/taskboard-frontend/.env \
-              -p 80:3000 \
+              -p 8080:3000 \
               ${{ steps.ecr.outputs.registry }}/taskboard-frontend:latest
             docker image prune -f
           EOF
