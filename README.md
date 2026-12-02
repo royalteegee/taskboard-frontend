@@ -51,18 +51,17 @@ So there's no CORS to configure and no API URL baked into the build.
 |---|---|---|
 | `BACKEND_URL`, `PORT` | When the server starts (runtime) | `.env` file. On EC2: `/home/ubuntu/taskboard-frontend/.env`, passed with `docker run --env-file` |
 
-### One-time: create the .env file on the EC2 server
+### The .env file on the EC2 server
 
-```bash
-ssh -i ~/.ssh/taskboard-deployer ubuntu@<instance-ip>
-mkdir -p ~/taskboard-frontend
-cat > ~/taskboard-frontend/.env <<'EOF'
-BACKEND_URL=http://backend:5000
-PORT=4173
-EOF
+Terraform writes it when it creates the instance (`user_data` in `terraform/resource/ec2.tf`):
+
+```
+# /home/ubuntu/taskboard-frontend/.env
+BACKEND_URL=http://taskboard-backend:5000
+PORT=3000
 ```
 
-The deploy maps port 80 to `PORT`, so the site is `http://<instance-ip>`. If Terraform replaces the server, create this file again.
+The deploy runs `-p 80:3000`, so `PORT` must be 3000 and the site is `http://<instance-ip>`. To change a value, edit `user_data` and `terraform apply`. That replaces the instance (new IP), so update the `EC2_HOST` secret afterwards.
 
 ## CI/CD (`.github/workflows/deploy.yml`)
 

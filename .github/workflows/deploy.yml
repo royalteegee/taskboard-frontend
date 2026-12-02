@@ -1,172 +1,77 @@
-# name: frontend CI/CD
+name: Docker Build and Push
 
-# # test & build -> build image & push to ECR -> deploy to the Terraform-managed EC2 over SSH
-# on:
-#   push:
-#     branches: [main]
-#     paths-ignore: ["**.md"]
-#   pull_request:
-#     branches: [main]
-#   workflow_dispatch:
-#     inputs:
-#       image_tag:
-#         description: "Rollback: redeploy an existing image tag (a commit SHA). Leave empty to build and deploy the current commit."
-#         required: false
-#         default: ""
+on:
+  push:
+    branches: [ main ]
 
-# concurrency:
-#   group: frontend-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
-#   cancel-in-progress: false
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
 
-# env:
-#   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
-#   ECR_REPOSITORY: taskboard-frontend
-#   CONTAINER_NAME: frontend
-#   IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+      - name: Check out the code
+        uses: actions/checkout@v4
 
-# jobs:
-#   # ---------------------------------------------------------------- CI
-#   test:
-#     runs-on: ubuntu-latest
-#     steps:
-#       - uses: actions/checkout@v4
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
 
-#       - uses: actions/setup-node@v4
-#         with:
-#           node-version: 24
-#           cache: npm
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
 
-#       - name: Install dependencies
-#         run: npm ci
+      - name: Build the image
+        run: docker build -t "${{ steps.ecr.outputs.registry }}/taskboard-frontend:latest" .
 
-#       - name: Unit tests
-#         run: npm test
+      - name: Push the image
+        run: docker push "${{ steps.ecr.outputs.registry }}/taskboard-frontend:latest"
 
-#       - name: Production build
-#         run: npm run build
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build-and-push 
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
 
-#   # ---------------------------------------------------------------- build
-#   build-and-push:
-#     needs: test
-#     if: github.event_name != 'pull_request' && !inputs.image_tag
-#     runs-on: ubuntu-latest
-#     steps:
-#       - uses: actions/checkout@v4
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
 
-#       - name: Configure AWS credentials
-#         uses: aws-actions/configure-aws-credentials@v4
-#         with:
-#           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-#           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-#           aws-region: ${{ env.AWS_REGION }}
+      - name: Set up SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts
 
-#       - name: Log in to Amazon ECR
-#         id: ecr
-#         uses: aws-actions/amazon-ecr-login@v2
+      # The EC2 instance has no AWS credentials, so the runner gets a temporary
+      # ECR password (valid 12 hours) and sends it to the server over SSH.
+      - name: Log the EC2 instance in to ECR
+        run: |
+          aws ecr get-login-password --region us-east-2 | \
+            ssh -i ~/.ssh/ec2.pem "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" \
+            "docker login --username AWS --password-stdin ${{ steps.ecr.outputs.registry }}"
 
-#       - name: Build the image
-#         env:
-#           IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}
-#         run: |
-#           docker build \
-#             -t "$IMAGE:$IMAGE_TAG" \
-#             -t "$IMAGE:latest" \
-#             .
-
-#       - name: Push the image to ECR
-#         run: docker push --all-tags "${{ steps.ecr.outputs.registry }}/$ECR_REPOSITORY"
-
-#   # ---------------------------------------------------------------- deploy
-#   deploy:
-#     needs: [test, build-and-push]
-#     if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' }}
-#     runs-on: ubuntu-latest
-#     steps:
-#       - name: Configure AWS credentials
-#         uses: aws-actions/configure-aws-credentials@v4
-#         with:
-#           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-#           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-#           aws-region: ${{ env.AWS_REGION }}
-
-#       # Terraform wrote these values to SSM Parameter Store
-#       - name: Look up the server and registry (written by Terraform)
-#         run: |
-#           get() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
-#           echo "EC2_HOST=$(get /taskboard/ec2_host)" >> "$GITHUB_ENV"
-#           echo "REGISTRY=$(get /taskboard/ecr_registry)" >> "$GITHUB_ENV"
-
-#       - name: Check the image exists in ECR
-#         run: |
-#           aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$IMAGE_TAG" > /dev/null \
-#             || { echo "::error::Image $ECR_REPOSITORY:$IMAGE_TAG not found in ECR"; exit 1; }
-
-#       - name: Set up SSH key
-#         run: |
-#           mkdir -p ~/.ssh
-#           echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/ec2.pem
-#           chmod 600 ~/.ssh/ec2.pem
-
-#       - name: Deploy the container on EC2
-#         env:
-#           EC2_USER: ${{ vars.EC2_USER || 'ubuntu' }}
-#         run: |
-#           ssh -i ~/.ssh/ec2.pem -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" \
-#             "AWS_REGION=$AWS_REGION REGISTRY=$REGISTRY IMAGE=$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG NAME=$CONTAINER_NAME bash -s" <<'EOF'
-#           set -euo pipefail
-
-#           # A brand-new server may still be installing Docker (Terraform user_data). Wait for it.
-#           cloud-init status --wait >/dev/null || true
-
-#           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
-#           docker pull "$IMAGE"
-
-#           # Runtime settings (PORT, BACKEND_URL) live in this file ON THE SERVER,
-#           # not in the image. Create it once by hand. See the README.
-#           ENV_FILE=/home/ubuntu/taskboard-frontend/.env
-#           if [ ! -f "$ENV_FILE" ]; then
-#             echo "❌ $ENV_FILE not found on the server. Create it first (see README)."
-#             exit 1
-#           fi
-#           # The container listens on PORT, so the -p mapping must use the same port
-#           PORT=$(grep '^PORT=' "$ENV_FILE" | cut -d= -f2)
-#           PORT=${PORT:-4173}
-
-#           PREVIOUS=$(docker inspect -f '{{.Config.Image}}' "$NAME" 2>/dev/null || true)
-
-#           run() {
-#             docker rm -f "$NAME" >/dev/null 2>&1 || true
-#             # Browser -> http://<instance-ip> (port 80) -> Vite preview server in the container ($PORT)
-#             docker run -d --name "$NAME" --network taskboard --restart unless-stopped \
-#               --env-file "$ENV_FILE" \
-#               -p 80:"$PORT" "$1" >/dev/null
-#           }
-#           run "$IMAGE"
-
-#           for i in $(seq 1 15); do
-#             if curl -fsS http://127.0.0.1/ 2>/dev/null | grep -q '<div id="root">'; then
-#               echo "✅ $NAME is serving the new build"
-#               docker image prune -af >/dev/null
-#               exit 0
-#             fi
-#             sleep 2
-#           done
-
-#           echo "❌ $NAME failed its smoke test. Logs:"
-#           docker logs --tail 50 "$NAME" || true
-#           if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$IMAGE" ]; then
-#             echo "↩️  Rolling back to $PREVIOUS"
-#             run "$PREVIOUS"
-#           fi
-#           exit 1
-#           EOF
-
-#       - name: Check the site from the internet
-#         run: curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "http://$EC2_HOST/"
-
-#       - name: Summary
-#         run: |
-#           echo "### 🚀 Frontend deployed" >> "$GITHUB_STEP_SUMMARY"
-#           echo "- Image: \`$ECR_REPOSITORY:$IMAGE_TAG\`" >> "$GITHUB_STEP_SUMMARY"
-#           echo "- Site: http://$EC2_HOST" >> "$GITHUB_STEP_SUMMARY"
-#           echo "- Pipeline page: http://$EC2_HOST/pipeline" >> "$GITHUB_STEP_SUMMARY"
+      - name: Pull and restart on EC2
+        run: |
+          ssh -i ~/.ssh/ec2.pem "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" << 'EOF'
+            docker pull ${{ steps.ecr.outputs.registry }}/taskboard-frontend:latest
+            docker network create taskboard || true
+            docker stop taskboard-frontend || true
+            docker rm taskboard-frontend || true
+            docker run -d \
+              --name taskboard-frontend \
+              --network taskboard \
+              --restart unless-stopped \
+              --env-file /home/ubuntu/taskboard-frontend/.env \
+              -p 80:3000 \
+              ${{ steps.ecr.outputs.registry }}/taskboard-frontend:latest
+            docker image prune -f
+          EOF
